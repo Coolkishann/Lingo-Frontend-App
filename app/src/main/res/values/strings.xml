@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LingoFloat</string>
+    <string name="accessibility_service_label">LingoFloat Assistant</string>
+    <string name="accessibility_service_description">Reads text from your active input field only when you tap the floating LingoFloat button, and replaces it when you tap Replace. Password fields are always ignored.</string>
+</resources>
