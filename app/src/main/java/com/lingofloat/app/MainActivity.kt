@@ -304,7 +304,7 @@ private fun MainScreen() {
                     )
 
                     Text(
-                        text = "Default style",
+                        text = "Writing tone / style",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

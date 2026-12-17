@@ -17,7 +17,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,11 +25,9 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -39,7 +36,6 @@ import com.lingofloat.app.R
 import com.lingofloat.app.data.ImproveResult
 import com.lingofloat.app.data.LingoApiClient
 import com.lingofloat.app.data.LingoPreferences
-import com.lingofloat.app.data.WritingStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +44,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -59,31 +56,22 @@ class FloatingOverlayService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var bubbleView: View? = null
-    private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelView: View? = null
     private var activeRequestJob: Job? = null
 
     private var currentOriginalText: String = ""
-    private var currentImprovedText: String = ""
     private var canReplaceDirectly: Boolean = false
-    private var selectedStyle: WritingStyle = WritingStyle.IMPROVE
 
-    // Panel UI references
-    private var originalTextView: TextView? = null
-    private var useClipboardBtn: TextView? = null
-    private var resultTextView: TextView? = null
-    private var resultContainer: LinearLayout? = null
+    // Minimal pill UI references
+    private var pillCard: LinearLayout? = null
     private var loadingBar: ProgressBar? = null
-    private var replaceBtn: Button? = null
-    private var copyBtn: Button? = null
-    private var regenerateBtn: Button? = null
-    private val styleChipViews = mutableMapOf<WritingStyle, TextView>()
+    private var statusTextView: TextView? = null
+    private var retryBtn: Button? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         prefs = LingoPreferences(this)
-        selectedStyle = prefs.defaultStyle
 
         createNotificationChannel()
         startForegroundCompat()
@@ -93,7 +81,16 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        showFloatingBubble()
+        if (!LingoAccessibilityService.isConnected.value) {
+            Toast.makeText(
+                this,
+                "Enable LingoFloat Accessibility service so the icon appears in input boxes",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        createFloatingBubble()
+        observeInputVisibility()
         _isRunning.value = true
     }
 
@@ -114,6 +111,19 @@ class FloatingOverlayService : Service() {
         removeBubble()
         _isRunning.value = false
         super.onDestroy()
+    }
+
+    private fun observeInputVisibility() {
+        serviceScope.launch {
+            LingoAccessibilityService.isInputActive.collectLatest { isActive ->
+                updateBubbleVisibility(isActive)
+            }
+        }
+    }
+
+    private fun updateBubbleVisibility(inputActive: Boolean) {
+        val shouldShow = inputActive && panelView == null
+        bubbleView?.visibility = if (shouldShow) View.VISIBLE else View.GONE
     }
 
     private fun startForegroundCompat() {
@@ -165,27 +175,29 @@ class FloatingOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_sparkle)
             .setContentTitle("LingoFloat is active")
-            .setContentText("Tap the floating button anytime to improve English")
+            .setContentText("Floating button appears when an input box is open")
             .setContentIntent(openPending)
             .addAction(0, "Stop", stopPending)
             .setOngoing(true)
             .build()
     }
 
-    private fun showFloatingBubble() {
+    private fun createFloatingBubble() {
         if (bubbleView != null) return
 
-        val sizePx = dp(52)
+        val sizePx = dp(48)
         val container = FrameLayout(this).apply {
+            alpha = IDLE_BUBBLE_ALPHA
+            visibility = if (LingoAccessibilityService.isInputActive.value) View.VISIBLE else View.GONE
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#4F46E5"))
-                setStroke(dp(1), Color.parseColor("#818CF8"))
+                setStroke(dp(1), Color.parseColor("#A5B4FC"))
             }
-            elevation = dp(8).toFloat()
+            elevation = dp(6).toFloat()
             val icon = ImageView(context).apply {
                 setImageResource(R.drawable.ic_sparkle)
-                setPadding(dp(13), dp(13), dp(13), dp(13))
+                setPadding(dp(12), dp(12), dp(12), dp(12))
             }
             addView(icon, FrameLayout.LayoutParams(sizePx, sizePx))
         }
@@ -218,6 +230,7 @@ class FloatingOverlayService : Service() {
                     startRawX = event.rawX
                     startRawY = event.rawY
                     moved = false
+                    container.alpha = ACTIVE_BUBBLE_ALPHA
                     true
                 }
 
@@ -236,6 +249,7 @@ class FloatingOverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_UP -> {
+                    container.alpha = IDLE_BUBBLE_ALPHA
                     if (moved) {
                         prefs.bubbleX = params.x
                         prefs.bubbleY = params.y
@@ -245,12 +259,16 @@ class FloatingOverlayService : Service() {
                     true
                 }
 
+                MotionEvent.ACTION_CANCEL -> {
+                    container.alpha = IDLE_BUBBLE_ALPHA
+                    false
+                }
+
                 else -> false
             }
         }
 
         bubbleView = container
-        bubbleParams = params
         windowManager.addView(container, params)
     }
 
@@ -259,7 +277,6 @@ class FloatingOverlayService : Service() {
             runCatching { windowManager.removeView(view) }
         }
         bubbleView = null
-        bubbleParams = null
     }
 
     private fun onBubbleTapped() {
@@ -268,240 +285,116 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        selectedStyle = prefs.defaultStyle
         val accessibility = LingoAccessibilityService.instance
-        val activeInput = accessibility?.readActiveInputText()
-
-        if (activeInput?.isProtected == true) {
-            Toast.makeText(this, "Password fields are protected and ignored.", Toast.LENGTH_SHORT).show()
+        if (accessibility == null) {
+            Toast.makeText(this, "Enable LingoFloat Accessibility service", Toast.LENGTH_SHORT).show()
             return
         }
 
-        currentOriginalText = activeInput?.text?.trim().orEmpty()
-        canReplaceDirectly = activeInput?.canReplace == true && currentOriginalText.isNotEmpty()
-        currentImprovedText = ""
-
-        showPanel()
-
-        if (currentOriginalText.isNotEmpty()) {
-            triggerImprove()
-        } else {
-            showEmptyInputState()
+        val activeInput = accessibility.readActiveInputText()
+        if (activeInput.isProtected) {
+            Toast.makeText(this, "Password fields are ignored.", Toast.LENGTH_SHORT).show()
+            return
         }
+
+        val text = activeInput.text.trim()
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Type something in the input box first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        currentOriginalText = text
+        canReplaceDirectly = activeInput.canReplace
+
+        showMinimalStatusPill()
+        triggerImproveAndReplace()
     }
 
-    private fun showPanel() {
+    private fun showMinimalStatusPill() {
         if (panelView != null) return
 
-        val screenWidth = resources.displayMetrics.widthPixels
-        val panelWidth = minOf((screenWidth * 0.92f).toInt(), dp(380))
+        bubbleView?.visibility = View.GONE
 
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(1), Color.parseColor("#E2E8F0"))
-            }
-            elevation = dp(14).toFloat()
-        }
-
-        // Header
-        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            background = roundedBox("#FFFFFF", "#E2E8F0", 24)
+            elevation = dp(10).toFloat()
         }
-        val titleView = TextView(this).apply {
-            text = "LingoFloat"
-            setTextColor(Color.parseColor("#1E1B4B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val closeBtn = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding(dp(10), dp(4), dp(6), dp(4))
-            setOnClickListener { removePanel() }
-        }
-        header.addView(titleView)
-        header.addView(closeBtn)
-        card.addView(header)
 
-        // Original text box
-        val originalContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBox("#F8FAFC", "#E2E8F0", 12)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
+        loadingBar = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            visibility = View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                marginEnd = dp(10)
             }
         }
-        val origLabel = TextView(this).apply {
-            text = "ORIGINAL"
-            setTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        originalTextView = TextView(this).apply {
-            text = currentOriginalText.ifEmpty { "No text detected in active field." }
-            setTextColor(Color.parseColor("#334155"))
+
+        statusTextView = TextView(this).apply {
+            text = "Improving..."
+            setTextColor(Color.parseColor("#1E293B"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(4), 0, 0)
+            maxLines = 2
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(8)
+            }
         }
-        useClipboardBtn = TextView(this).apply {
-            text = "Use Clipboard Text"
-            setTextColor(Color.parseColor("#4F46E5"))
+
+        retryBtn = Button(this, null, 0).apply {
+            text = "Retry"
+            isAllCaps = false
+            visibility = View.GONE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(6), 0, 0)
-            visibility = if (currentOriginalText.isEmpty()) View.VISIBLE else View.GONE
-            setOnClickListener { loadFromClipboardAndImprove() }
-        }
-        originalContainer.addView(origLabel)
-        originalContainer.addView(originalTextView)
-        originalContainer.addView(useClipboardBtn)
-        card.addView(originalContainer)
-
-        // Style selector chips
-        val chipScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
-            }
-        }
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        styleChipViews.clear()
-        WritingStyle.entries.forEach { style ->
-            val chip = TextView(this).apply {
-                text = style.label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = dp(6)
-                }
-                setOnClickListener {
-                    selectedStyle = style
-                    updateChipSelection()
-                    if (currentOriginalText.isNotEmpty()) {
-                        triggerImprove()
-                    }
-                }
-            }
-            styleChipViews[style] = chip
-            chipRow.addView(chip)
-        }
-        updateChipSelection()
-        chipScroll.addView(chipRow)
-        card.addView(chipScroll)
-
-        // Result box
-        resultContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBox("#EEF2FF", "#C7D2FE", 12)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(10)
-            }
-        }
-        val resultLabel = TextView(this).apply {
-            text = "IMPROVED ENGLISH"
-            setTextColor(Color.parseColor("#4338CA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        loadingBar = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
-            visibility = View.GONE
+            setTextColor(Color.WHITE)
+            background = roundedBox("#4F46E5", "#4F46E5", 16)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(8)
+                marginEnd = dp(6)
             }
-        }
-        val resultScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(4)
-            }
-        }
-        resultTextView = TextView(this).apply {
-            setTextColor(Color.parseColor("#0F172A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            maxLines = 6
-        }
-        resultScroll.addView(resultTextView)
-        resultContainer?.addView(resultLabel)
-        resultContainer?.addView(loadingBar)
-        resultContainer?.addView(resultScroll)
-        card.addView(resultContainer)
-
-        // Action buttons
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(12)
-            }
+            setOnClickListener { triggerImproveAndReplace() }
         }
 
-        regenerateBtn = createActionButton("Retry", isPrimary = false) {
-            if (currentOriginalText.isNotEmpty()) {
-                triggerImprove()
-            } else {
-                loadFromClipboardAndImprove()
-            }
-        }
-        copyBtn = createActionButton("Copy", isPrimary = false) {
-            if (currentImprovedText.isNotEmpty()) {
-                copyToClipboard(currentImprovedText)
-                Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-            }
-        }
-        replaceBtn = createActionButton("Replace", isPrimary = true) {
-            onReplaceClicked()
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener { removePanel() }
         }
 
-        actionsRow.addView(regenerateBtn)
-        actionsRow.addView(copyBtn)
-        actionsRow.addView(replaceBtn)
-        card.addView(actionsRow)
+        card.addView(loadingBar)
+        card.addView(statusTextView)
+        card.addView(retryBtn)
+        card.addView(closeBtn)
+
+        val screenWidth = resources.displayMetrics.widthPixels
+        val pillWidth = minOf((screenWidth * 0.88f).toInt(), dp(340))
 
         val panelParams = WindowManager.LayoutParams(
-            panelWidth,
+            pillWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(72)
+            y = dp(68)
         }
 
+        pillCard = card
         panelView = card
         windowManager.addView(card, panelParams)
     }
@@ -512,146 +405,63 @@ class FloatingOverlayService : Service() {
             runCatching { windowManager.removeView(view) }
         }
         panelView = null
-        styleChipViews.clear()
+        pillCard = null
+        loadingBar = null
+        statusTextView = null
+        retryBtn = null
+        updateBubbleVisibility(LingoAccessibilityService.isInputActive.value)
     }
 
-    private fun createActionButton(
-        label: String,
-        isPrimary: Boolean,
-        onClick: () -> Unit
-    ): Button {
-        return Button(this, null, 0).apply {
-            text = label
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
-            if (isPrimary) {
-                setTextColor(Color.WHITE)
-                background = roundedBox("#4F46E5", "#4F46E5", 10)
-            } else {
-                setTextColor(Color.parseColor("#334155"))
-                background = roundedBox("#F1F5F9", "#CBD5E1", 10)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(8)
-            }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun updateChipSelection() {
-        styleChipViews.forEach { (style, view) ->
-            val selected = style == selectedStyle
-            view.setTextColor(
-                if (selected) Color.WHITE else Color.parseColor("#3730A3")
-            )
-            view.background = roundedBox(
-                fillHex = if (selected) "#4F46E5" else "#EEF2FF",
-                strokeHex = if (selected) "#4F46E5" else "#C7D2FE",
-                radiusDp = 20
-            )
-        }
-    }
-
-    private fun loadFromClipboardAndImprove() {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
-        if (clipText.isEmpty()) {
-            Toast.makeText(this, "Clipboard is empty", Toast.LENGTH_SHORT).show()
-            return
-        }
-        currentOriginalText = clipText
-        canReplaceDirectly = false
-        originalTextView?.text = currentOriginalText
-        useClipboardBtn?.visibility = View.GONE
-        triggerImprove()
-    }
-
-    private fun showEmptyInputState() {
-        loadingBar?.visibility = View.GONE
-        resultContainer?.background = roundedBox("#F8FAFC", "#E2E8F0", 12)
-        resultTextView?.setTextColor(Color.parseColor("#64748B"))
-        resultTextView?.text = if (LingoAccessibilityService.instance == null) {
-            "Accessibility service is off. Enable it in LingoFloat or tap 'Use Clipboard Text' above."
-        } else {
-            "Tap inside a text box with text first, or tap 'Use Clipboard Text' above."
-        }
-        setActionButtonsEnabled(hasResult = false)
-    }
-
-    private fun triggerImprove() {
+    private fun triggerImproveAndReplace() {
         activeRequestJob?.cancel()
-        currentImprovedText = ""
-        loadingBar?.visibility = View.VISIBLE
-        resultContainer?.background = roundedBox("#EEF2FF", "#C7D2FE", 12)
-        resultTextView?.setTextColor(Color.parseColor("#475569"))
-        resultTextView?.text = "Improving with AI..."
-        setActionButtonsEnabled(hasResult = false)
+        showLoadingState()
+
+        val style = prefs.defaultStyle
 
         activeRequestJob = serviceScope.launch {
             val result = apiClient.improveText(
                 baseUrl = prefs.backendUrl,
                 text = currentOriginalText,
-                style = selectedStyle
+                style = style
             )
-            loadingBar?.visibility = View.GONE
 
             when (result) {
                 is ImproveResult.Success -> {
-                    currentImprovedText = result.improvedText
-                    resultContainer?.background = roundedBox("#F0FDF4", "#BBF7D0", 12)
-                    resultTextView?.setTextColor(Color.parseColor("#0F172A"))
-                    resultTextView?.text = currentImprovedText
-                    setActionButtonsEnabled(hasResult = true)
+                    val replaced = canReplaceDirectly &&
+                        LingoAccessibilityService.instance?.replaceActiveInputText(result.improvedText) == true
+
+                    if (!replaced) {
+                        copyToClipboard(result.improvedText)
+                        Toast.makeText(
+                            this@FloatingOverlayService,
+                            "Copied — paste in input box",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    removePanel()
                 }
 
                 is ImproveResult.Error -> {
-                    currentImprovedText = ""
-                    resultContainer?.background = roundedBox("#FEF2F2", "#FECACA", 12)
-                    resultTextView?.setTextColor(Color.parseColor("#B91C1C"))
-                    resultTextView?.text = result.message
-                    setActionButtonsEnabled(hasResult = false)
+                    showErrorState(result.message)
                 }
             }
         }
     }
 
-    private fun setActionButtonsEnabled(hasResult: Boolean) {
-        copyBtn?.isEnabled = hasResult
-        copyBtn?.alpha = if (hasResult) 1f else 0.45f
-        replaceBtn?.isEnabled = hasResult
-        replaceBtn?.alpha = if (hasResult) 1f else 0.45f
+    private fun showLoadingState() {
+        pillCard?.background = roundedBox("#FFFFFF", "#E2E8F0", 24)
+        loadingBar?.visibility = View.VISIBLE
+        statusTextView?.setTextColor(Color.parseColor("#1E293B"))
+        statusTextView?.text = "Improving..."
+        retryBtn?.visibility = View.GONE
     }
 
-    private fun onReplaceClicked() {
-        if (currentImprovedText.isEmpty()) return
-
-        val replaced = if (canReplaceDirectly) {
-            LingoAccessibilityService.instance?.replaceActiveInputText(currentImprovedText) == true
-        } else {
-            false
-        }
-
-        if (replaced) {
-            Toast.makeText(this, "Text replaced", Toast.LENGTH_SHORT).show()
-            removePanel()
-        } else {
-            copyToClipboard(currentImprovedText)
-            Toast.makeText(
-                this,
-                "Direct replace unavailable — copied to clipboard for Gboard paste",
-                Toast.LENGTH_LONG
-            ).show()
-            removePanel()
-        }
+    private fun showErrorState(message: String) {
+        pillCard?.background = roundedBox("#FEF2F2", "#FECACA", 24)
+        loadingBar?.visibility = View.GONE
+        statusTextView?.setTextColor(Color.parseColor("#B91C1C"))
+        statusTextView?.text = message
+        retryBtn?.visibility = View.VISIBLE
     }
 
     private fun copyToClipboard(text: String) {
@@ -680,6 +490,8 @@ class FloatingOverlayService : Service() {
         private const val CHANNEL_ID = "lingofloat_overlay"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.lingofloat.app.ACTION_STOP"
+        private const val IDLE_BUBBLE_ALPHA = 0.55f
+        private const val ACTIVE_BUBBLE_ALPHA = 0.90f
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()

@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,18 +24,27 @@ class LingoAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
+        updateInputActiveState()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType != AccessibilityEvent.TYPE_VIEW_FOCUSED) return
 
-        val source = event.source ?: return
-        val pkg = source.packageName?.toString()
-        if (pkg == packageName || source.isPassword) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            val source = event.source
+            if (source != null) {
+                val pkg = source.packageName?.toString()
+                if (pkg != packageName && !source.isPassword && source.isEditable) {
+                    lastFocusedNode = source
+                }
+            }
+        }
 
-        if (source.isEditable) {
-            lastFocusedNode = source
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_FOCUSED,
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> updateInputActiveState()
         }
     }
 
@@ -47,9 +57,34 @@ class LingoAccessibilityService : AccessibilityService() {
             instance = null
         }
         _isConnected.value = false
+        _isInputActive.value = false
         lastFocusedNode = null
         activeTargetNode = null
         super.onDestroy()
+    }
+
+    private fun updateInputActiveState() {
+        val currentWindows = runCatching { windows }.getOrNull().orEmpty()
+        val imeOpen = currentWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+
+        val activeAppPackage = currentWindows
+            .firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isActive || it.isFocused)
+            }
+            ?.root
+            ?.packageName
+            ?.toString()
+            ?: rootInActiveWindow?.packageName?.toString()
+
+        if (activeAppPackage == packageName) {
+            _isInputActive.value = false
+            return
+        }
+
+        val focusedNode = findFocusedEditableNode()
+        val isPassword = focusedNode?.isPassword == true
+
+        _isInputActive.value = imeOpen && !isPassword
     }
 
     /**
@@ -142,5 +177,8 @@ class LingoAccessibilityService : AccessibilityService() {
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        private val _isInputActive = MutableStateFlow(false)
+        val isInputActive: StateFlow<Boolean> = _isInputActive.asStateFlow()
     }
 }
