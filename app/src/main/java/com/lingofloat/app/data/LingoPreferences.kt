@@ -36,6 +36,6 @@ class LingoPreferences(context: Context) {
         private const val KEY_DEFAULT_STYLE = "default_style"
         private const val KEY_BUBBLE_X = "bubble_x"
         private const val KEY_BUBBLE_Y = "bubble_y"
-        const val DEFAULT_BACKEND_URL = "http://10.0.2.2:3000"
+        const val DEFAULT_BACKEND_URL = "https://lingo-backend-8w6q.onrender.com"
     }
 }

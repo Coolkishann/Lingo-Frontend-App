@@ -297,7 +297,7 @@ private fun MainScreen() {
                             prefs.backendUrl = it
                         },
                         label = { Text("Backend URL") },
-                        placeholder = { Text("https://your-backend-url.com") },
+                        placeholder = { Text(LingoPreferences.DEFAULT_BACKEND_URL) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
