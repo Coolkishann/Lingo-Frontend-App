@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -55,9 +56,15 @@ class FloatingOverlayService : Service() {
     private val apiClient = LingoApiClient()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var bubbleView: View? = null
+    private var bubbleView: FrameLayout? = null
+    private var bubbleIconView: ImageView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelView: View? = null
     private var activeRequestJob: Job? = null
+
+    private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        applyBubbleAppearance()
+    }
 
     private var currentOriginalText: String = ""
     private var canReplaceDirectly: Boolean = false
@@ -90,6 +97,7 @@ class FloatingOverlayService : Service() {
         }
 
         createFloatingBubble()
+        prefs.registerListener(prefChangeListener)
         observeInputVisibility()
         _isRunning.value = true
     }
@@ -105,6 +113,7 @@ class FloatingOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        prefs.unregisterListener(prefChangeListener)
         activeRequestJob?.cancel()
         serviceScope.cancel()
         removePanel()
@@ -185,9 +194,15 @@ class FloatingOverlayService : Service() {
     private fun createFloatingBubble() {
         if (bubbleView != null) return
 
-        val sizePx = dp(48)
+        val sizePx = dp(prefs.bubbleSize.dpValue)
+        val idleAlpha = prefs.bubbleOpacity.alphaValue
+        val iconPadding = (sizePx * 0.25f).toInt()
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_sparkle)
+            setPadding(iconPadding, iconPadding, iconPadding, iconPadding)
+        }
         val container = FrameLayout(this).apply {
-            alpha = IDLE_BUBBLE_ALPHA
+            alpha = idleAlpha
             visibility = if (LingoAccessibilityService.isInputActive.value) View.VISIBLE else View.GONE
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -195,10 +210,6 @@ class FloatingOverlayService : Service() {
                 setStroke(dp(1), Color.parseColor("#A5B4FC"))
             }
             elevation = dp(6).toFloat()
-            val icon = ImageView(context).apply {
-                setImageResource(R.drawable.ic_sparkle)
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-            }
             addView(icon, FrameLayout.LayoutParams(sizePx, sizePx))
         }
 
@@ -249,7 +260,7 @@ class FloatingOverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    container.alpha = IDLE_BUBBLE_ALPHA
+                    container.alpha = prefs.bubbleOpacity.alphaValue
                     if (moved) {
                         prefs.bubbleX = params.x
                         prefs.bubbleY = params.y
@@ -260,7 +271,7 @@ class FloatingOverlayService : Service() {
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    container.alpha = IDLE_BUBBLE_ALPHA
+                    container.alpha = prefs.bubbleOpacity.alphaValue
                     false
                 }
 
@@ -269,7 +280,25 @@ class FloatingOverlayService : Service() {
         }
 
         bubbleView = container
+        bubbleIconView = icon
+        bubbleParams = params
         windowManager.addView(container, params)
+    }
+
+    private fun applyBubbleAppearance() {
+        val container = bubbleView ?: return
+        val params = bubbleParams ?: return
+        val sizePx = dp(prefs.bubbleSize.dpValue)
+        val iconPadding = (sizePx * 0.25f).toInt()
+
+        container.alpha = prefs.bubbleOpacity.alphaValue
+        bubbleIconView?.let { icon ->
+            icon.setPadding(iconPadding, iconPadding, iconPadding, iconPadding)
+            icon.layoutParams = FrameLayout.LayoutParams(sizePx, sizePx)
+        }
+        params.width = sizePx
+        params.height = sizePx
+        runCatching { windowManager.updateViewLayout(container, params) }
     }
 
     private fun removeBubble() {
@@ -277,6 +306,8 @@ class FloatingOverlayService : Service() {
             runCatching { windowManager.removeView(view) }
         }
         bubbleView = null
+        bubbleIconView = null
+        bubbleParams = null
     }
 
     private fun onBubbleTapped() {
@@ -319,7 +350,7 @@ class FloatingOverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(10), dp(10), dp(10))
-            background = roundedBox("#FFFFFF", "#E2E8F0", 24)
+            background = roundedBox("#FAF9F5", "#E6DFD8", 24)
             elevation = dp(10).toFloat()
         }
 
@@ -427,6 +458,11 @@ class FloatingOverlayService : Service() {
 
             when (result) {
                 is ImproveResult.Success -> {
+                    val wordCount = currentOriginalText
+                        .split(Regex("\\s+"))
+                        .count { it.isNotBlank() }
+                    prefs.recordImprovement(wordCount)
+
                     val replaced = canReplaceDirectly &&
                         LingoAccessibilityService.instance?.replaceActiveInputText(result.improvedText) == true
 
@@ -449,9 +485,9 @@ class FloatingOverlayService : Service() {
     }
 
     private fun showLoadingState() {
-        pillCard?.background = roundedBox("#FFFFFF", "#E2E8F0", 24)
+        pillCard?.background = roundedBox("#FAF9F5", "#E6DFD8", 24)
         loadingBar?.visibility = View.VISIBLE
-        statusTextView?.setTextColor(Color.parseColor("#1E293B"))
+        statusTextView?.setTextColor(Color.parseColor("#141413"))
         statusTextView?.text = "Improving..."
         retryBtn?.visibility = View.GONE
     }
@@ -459,7 +495,7 @@ class FloatingOverlayService : Service() {
     private fun showErrorState(message: String) {
         pillCard?.background = roundedBox("#FEF2F2", "#FECACA", 24)
         loadingBar?.visibility = View.GONE
-        statusTextView?.setTextColor(Color.parseColor("#B91C1C"))
+        statusTextView?.setTextColor(Color.parseColor("#C64545"))
         statusTextView?.text = message
         retryBtn?.visibility = View.VISIBLE
     }
@@ -490,7 +526,6 @@ class FloatingOverlayService : Service() {
         private const val CHANNEL_ID = "lingofloat_overlay"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_STOP = "com.lingofloat.app.ACTION_STOP"
-        private const val IDLE_BUBBLE_ALPHA = 0.55f
         private const val ACTIVE_BUBBLE_ALPHA = 0.90f
 
         private val _isRunning = MutableStateFlow(false)
