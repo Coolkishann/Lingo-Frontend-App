@@ -1,22 +1,12 @@
 package com.lingofloat.app
 
-import android.Manifest
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,24 +33,19 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,19 +62,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.lingofloat.app.data.BubbleOpacity
-import com.lingofloat.app.data.BubbleSize
 import com.lingofloat.app.data.LingoPreferences
 import com.lingofloat.app.data.StyleCategory
 import com.lingofloat.app.data.WritingStyle
-import com.lingofloat.app.service.FloatingOverlayService
-import com.lingofloat.app.service.LingoAccessibilityService
 
-// Tokens aligned with updated design.md (Warm Cream + Lingo Blue)
 private object LingoColors {
     val Canvas = Color(0xFFFAF9F5)
     val SurfaceSoft = Color(0xFFF5F0E8)
@@ -105,7 +84,6 @@ private object LingoColors {
     val PrimarySoft = Color(0xFFE0E7FF)
     val OnPrimary = Color(0xFFFFFFFF)
     val Success = Color(0xFF5DB872)
-    val Error = Color(0xFFC64545)
 }
 
 private enum class MainTab { HOME, STYLE }
@@ -156,44 +134,23 @@ private fun LingoFloatApp() {
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var showSettings by remember { mutableStateOf(false) }
 
-    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var hasAccessibility by remember { mutableStateOf(isAccessibilityEnabled(context)) }
-    val isOverlayRunning by FloatingOverlayService.isRunning.collectAsState()
-    val isAccessibilityConnected by LingoAccessibilityService.isConnected.collectAsState()
-
     var defaultStyle by remember { mutableStateOf(prefs.defaultStyle) }
     var selectedCategory by remember { mutableStateOf(prefs.defaultStyle.category) }
-    var bubbleSize by remember { mutableStateOf(prefs.bubbleSize) }
-    var bubbleOpacity by remember { mutableStateOf(prefs.bubbleOpacity) }
     var wordsImproved by remember { mutableIntStateOf(prefs.wordsImprovedCount) }
     var improvementsCount by remember { mutableIntStateOf(prefs.improvementsCount) }
-
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        if (Settings.canDrawOverlays(context)) {
-            FloatingOverlayService.start(context)
-        }
-    }
 
     DisposableEffect(lifecycleOwner, prefs) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPermission = Settings.canDrawOverlays(context)
-                hasAccessibility = isAccessibilityEnabled(context)
                 wordsImproved = prefs.wordsImprovedCount
                 improvementsCount = prefs.improvementsCount
                 defaultStyle = prefs.defaultStyle
-                bubbleSize = prefs.bubbleSize
-                bubbleOpacity = prefs.bubbleOpacity
             }
         }
         val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             wordsImproved = prefs.wordsImprovedCount
             improvementsCount = prefs.improvementsCount
             defaultStyle = prefs.defaultStyle
-            bubbleSize = prefs.bubbleSize
-            bubbleOpacity = prefs.bubbleOpacity
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         prefs.registerListener(prefListener)
@@ -207,54 +164,15 @@ private fun LingoFloatApp() {
         showSettings = false
     }
 
-    val accessibilityActive = hasAccessibility || isAccessibilityConnected
-
-    val onToggleAssistant = {
-        if (isOverlayRunning) {
-            FloatingOverlayService.stop(context)
-        } else if (!hasOverlayPermission) {
-            openOverlaySettings(context)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            FloatingOverlayService.start(context)
-        }
-    }
-
     if (showSettings) {
         SettingsScreen(
             defaultStyle = defaultStyle,
-            bubbleSize = bubbleSize,
-            bubbleOpacity = bubbleOpacity,
-            hasOverlayPermission = hasOverlayPermission,
-            accessibilityActive = accessibilityActive,
             wordsImproved = wordsImproved,
             onBack = { showSettings = false },
             onOpenStyle = {
                 selectedCategory = defaultStyle.category
                 activeTab = MainTab.STYLE
                 showSettings = false
-            },
-            onCycleBubbleSize = {
-                val sizes = BubbleSize.entries
-                val next = sizes[(sizes.indexOf(bubbleSize) + 1) % sizes.size]
-                bubbleSize = next
-                prefs.bubbleSize = next
-            },
-            onCycleBubbleOpacity = {
-                val opacities = BubbleOpacity.entries
-                val next = opacities[(opacities.indexOf(bubbleOpacity) + 1) % opacities.size]
-                bubbleOpacity = next
-                prefs.bubbleOpacity = next
-            },
-            onOpenOverlaySettings = { openOverlaySettings(context) },
-            onOpenAccessibilitySettings = {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             },
             onResetStats = {
                 prefs.resetStats()
@@ -268,10 +186,7 @@ private fun LingoFloatApp() {
     Scaffold(
         containerColor = LingoColors.Canvas,
         topBar = {
-            EditorialTopBar(
-                isOverlayRunning = isOverlayRunning,
-                onOpenSettings = { showSettings = true }
-            )
+            EditorialTopBar(onOpenSettings = { showSettings = true })
         },
         bottomBar = {
             EditorialBottomBar(
@@ -292,15 +207,7 @@ private fun LingoFloatApp() {
                 MainTab.HOME -> HomeTabContent(
                     wordsImproved = wordsImproved,
                     improvementsCount = improvementsCount,
-                    isOverlayRunning = isOverlayRunning,
-                    hasOverlayPermission = hasOverlayPermission,
-                    accessibilityActive = accessibilityActive,
                     defaultStyle = defaultStyle,
-                    onToggleAssistant = onToggleAssistant,
-                    onEnableOverlay = { openOverlaySettings(context) },
-                    onEnableAccessibility = {
-                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    },
                     onOpenStyleTab = {
                         selectedCategory = defaultStyle.category
                         activeTab = MainTab.STYLE
@@ -322,10 +229,7 @@ private fun LingoFloatApp() {
 }
 
 @Composable
-private fun EditorialTopBar(
-    isOverlayRunning: Boolean,
-    onOpenSettings: () -> Unit
-) {
+private fun EditorialTopBar(onOpenSettings: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -374,7 +278,7 @@ private fun EditorialTopBar(
             modifier = Modifier
                 .size(10.dp)
                 .clip(CircleShape)
-                .background(if (isOverlayRunning) LingoColors.Success else LingoColors.Hairline)
+                .background(LingoColors.Success)
         )
     }
 }
@@ -448,16 +352,9 @@ private fun BottomNavItem(
 private fun HomeTabContent(
     wordsImproved: Int,
     improvementsCount: Int,
-    isOverlayRunning: Boolean,
-    hasOverlayPermission: Boolean,
-    accessibilityActive: Boolean,
     defaultStyle: WritingStyle,
-    onToggleAssistant: () -> Unit,
-    onEnableOverlay: () -> Unit,
-    onEnableAccessibility: () -> Unit,
     onOpenStyleTab: () -> Unit
 ) {
-    // Editorial Hero Stat + Assistant Control Card (matching Screenshot 3 style)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -491,83 +388,45 @@ private fun HomeTabContent(
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            if (isOverlayRunning) {
-                OutlinedButton(
-                    onClick = onToggleAssistant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, LingoColors.Error.copy(alpha = 0.45f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = LingoColors.Canvas,
-                        contentColor = LingoColors.Error
-                    )
-                ) {
-                    Text(
-                        text = "Stop Floating Assistant",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            } else {
-                Button(
-                    onClick = onToggleAssistant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = LingoColors.Primary,
-                        contentColor = LingoColors.OnPrimary
-                    )
-                ) {
-                    Text(
-                        text = if (hasOverlayPermission) {
-                            "Start Floating Assistant"
-                        } else {
-                            "Grant Overlay Permission"
-                        },
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(LingoColors.PrimarySoft)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Ready in text selection menu · No permissions needed",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = LingoColors.Primary
+                )
             }
-
-            Text(
-                text = if (isOverlayRunning) {
-                    "Active — floating icon appears when you open an input box"
-                } else {
-                    "Tap the floating icon inside any app to auto-fix text"
-                },
-                fontSize = 12.sp,
-                color = LingoColors.MutedSoft,
-                textAlign = TextAlign.Center
-            )
         }
     }
 
-    // Permissions Section
-    SectionHeader("PERMISSIONS")
+    SectionHeader("HOW TO USE")
     GroupedCard {
-        PermissionRow(
-            title = "Display over other apps",
-            subtitle = "Shows the subtle floating button",
-            granted = hasOverlayPermission,
-            onEnable = onEnableOverlay
+        StepRow(
+            number = "1",
+            title = "Type in any app",
+            subtitle = "Use Gboard as usual in WhatsApp, Gmail, or Telegram"
         )
         HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
-        PermissionRow(
-            title = "Accessibility service",
-            subtitle = "Reads & replaces text only on tap",
-            granted = accessibilityActive,
-            onEnable = onEnableAccessibility
+        StepRow(
+            number = "2",
+            title = "Select text and tap LingoFloat",
+            subtitle = "Choose LingoFloat from the Cut / Copy / Paste menu"
+        )
+        HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
+        StepRow(
+            number = "3",
+            title = "Replaced automatically",
+            subtitle = "Your selected sentence is rewritten directly in the box"
         )
     }
 
-    // Active Tone Shortcut
     SectionHeader("ACTIVE TONE")
     GroupedCard {
         Row(
@@ -607,7 +466,6 @@ private fun StyleTabContent(
     onSelectCategory: (StyleCategory) -> Unit,
     onSelectStyle: (WritingStyle) -> Unit
 ) {
-    // 4-segment pill bar matching Screenshot 2
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -638,14 +496,12 @@ private fun StyleTabContent(
         }
     }
 
-    // Subtle app context line
     Text(
-        text = "Applies automatically whenever you tap the floating icon",
+        text = "Applied automatically whenever you tap LingoFloat in the text menu",
         fontSize = 13.sp,
         color = LingoColors.Muted
     )
 
-    // Featured Active Style Preview Card (matching Screenshot 2 card with inner sample bubble)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -690,7 +546,6 @@ private fun StyleTabContent(
                 }
             }
 
-            // Inner sample message preview bubble
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -724,7 +579,6 @@ private fun StyleTabContent(
         }
     }
 
-    // Real LingoFloat styles in this category
     SectionHeader("${selectedCategory.label.uppercase()} TONES")
     val stylesInCat = remember(selectedCategory) { WritingStyle.forCategory(selectedCategory) }
     GroupedCard {
@@ -781,17 +635,9 @@ private fun StyleTabContent(
 @Composable
 private fun SettingsScreen(
     defaultStyle: WritingStyle,
-    bubbleSize: BubbleSize,
-    bubbleOpacity: BubbleOpacity,
-    hasOverlayPermission: Boolean,
-    accessibilityActive: Boolean,
     wordsImproved: Int,
     onBack: () -> Unit,
     onOpenStyle: () -> Unit,
-    onCycleBubbleSize: () -> Unit,
-    onCycleBubbleOpacity: () -> Unit,
-    onOpenOverlaySettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     onResetStats: () -> Unit
 ) {
     Scaffold(
@@ -838,43 +684,19 @@ private fun SettingsScreen(
                     subtitle = defaultStyle.label,
                     onClick = onOpenStyle
                 )
-                HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
-                SettingsRow(
-                    title = "Floating Bubble Size",
-                    subtitle = "${bubbleSize.label} (${bubbleSize.dpValue}dp)",
-                    onClick = onCycleBubbleSize
-                )
-                HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
-                SettingsRow(
-                    title = "Floating Bubble Opacity",
-                    subtitle = bubbleOpacity.label,
-                    onClick = onCycleBubbleOpacity
-                )
-                HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
-                SettingsRow(
-                    title = "Overlay Permission",
-                    subtitle = if (hasOverlayPermission) "Granted" else "Tap to allow",
-                    onClick = onOpenOverlaySettings
-                )
-                HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
-                SettingsRow(
-                    title = "Accessibility Service",
-                    subtitle = if (accessibilityActive) "Enabled" else "Tap to enable",
-                    onClick = onOpenAccessibilitySettings
-                )
             }
 
             SectionHeader("DATA & PRIVACY")
             GroupedCard {
                 StaticPrivacyRow(
-                    title = "On-tap reading only",
-                    subtitle = "Focused text is read only when you tap the floating icon",
-                    badge = "Always on"
+                    title = "Selected text only",
+                    subtitle = "Only the text you select and send to LingoFloat is processed",
+                    badge = "Active"
                 )
                 HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
                 StaticPrivacyRow(
-                    title = "Password protection",
-                    subtitle = "Password fields are always ignored and never sent",
+                    title = "No background access",
+                    subtitle = "Uses Android text selection instead of Accessibility or overlays",
                     badge = "Protected"
                 )
                 HorizontalDivider(color = LingoColors.HairlineSoft, thickness = 1.dp)
@@ -920,24 +742,33 @@ private fun GroupedCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun PermissionRow(
+private fun StepRow(
+    number: String,
     title: String,
-    subtitle: String,
-    granted: Boolean,
-    onEnable: () -> Unit
+    subtitle: String
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !granted, onClick = onEnable)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(LingoColors.PrimarySoft),
+            contentAlignment = Alignment.Center
         ) {
+            Text(
+                text = number,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = LingoColors.Primary
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
                 fontSize = 15.sp,
@@ -948,33 +779,6 @@ private fun PermissionRow(
                 text = subtitle,
                 fontSize = 13.sp,
                 color = LingoColors.Muted
-            )
-        }
-
-        if (granted) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Ready",
-                    tint = LingoColors.Success,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Ready",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = LingoColors.Success
-                )
-            }
-        } else {
-            Text(
-                text = "Enable",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = LingoColors.Primary
             )
         }
     }
@@ -1060,26 +864,5 @@ private fun StaticPrivacyRow(
                 color = LingoColors.Primary
             )
         }
-    }
-}
-
-private fun openOverlaySettings(context: Context) {
-    val intent = Intent(
-        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-        Uri.parse("package:${context.packageName}")
-    )
-    context.startActivity(intent)
-}
-
-private fun isAccessibilityEnabled(context: Context): Boolean {
-    val expected = ComponentName(context, LingoAccessibilityService::class.java).flattenToString()
-    val enabledServices = Settings.Secure.getString(
-        context.contentResolver,
-        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-
-    return enabledServices.split(':').any {
-        it.equals(expected, ignoreCase = true) ||
-            it.contains(LingoAccessibilityService::class.java.simpleName, ignoreCase = true)
     }
 }
